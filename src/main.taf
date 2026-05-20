@@ -1,0 +1,594 @@
+ARGS
+<(--samples)samples>
+<(--reads1)reads1>
+<(--reads2)reads2>
+<(--sample)sample>
+<!(--outdir/-o)outdir>
+<(--threads/-t)threads>
+  1
+<(--extra-fastqc-args)extra-fastqc-args>
+<(--extra-fastp-args)extra-fastp-args>
+<(--extra-multiqc-args)extra-multiqc-args>
+<(--qualified-quality-phred)qualified-quality-phred>
+<(--length-required)length-required>
+
+RUN
+<taffish>
+set -eu
+
+# Static anchors let `taf build` sync [dependencies]. Runtime sample paths are
+# data-driven, so real work below calls the same exact versioned wrappers.
+if false; then
+    [[taf: taf-fastqc-v0.12.1-r1 fastqc --version]]
+    [[taf: taf-fastp-v1.3.3-r3 fastp --version]]
+    [[taf: taf-multiqc-v1.35-r2 multiqc --version]]
+    [[taf: taf-seqkit-v2.13.0-r1 seqkit version]]
+fi
+
+FLOW_NAME="ngs-qc-flow"
+FLOW_VERSION="0.1.0-r1"
+
+FASTQC_CMD="taf-fastqc-v0.12.1-r1"
+FASTP_CMD="taf-fastp-v1.3.3-r3"
+MULTIQC_CMD="taf-multiqc-v1.35-r2"
+SEQKIT_CMD="taf-seqkit-v2.13.0-r1"
+
+samples_arg="::samples::"
+reads1_arg="::reads1::"
+reads2_arg="::reads2::"
+sample_arg="::sample::"
+outdir="::outdir::"
+threads="::threads::"
+clean_arg="::!(--clean)clean?::"
+keep_intermediate_arg="::!(--keep-intermediate)keep-intermediate?::"
+extra_fastqc_args="::extra-fastqc-args::"
+extra_fastp_args="::extra-fastp-args::"
+extra_multiqc_args="::extra-multiqc-args::"
+qualified_quality_phred="::qualified-quality-phred::"
+length_required="::length-required::"
+detect_adapter_for_pe_arg="::!(--detect-adapter-for-pe)detect-adapter-for-pe?::"
+
+clean_flag="false"
+keep_intermediate_flag="false"
+detect_adapter_for_pe_flag="false"
+[ "$clean_arg" = "T" ] && clean_flag="true"
+[ "$keep_intermediate_arg" = "T" ] && keep_intermediate_flag="true"
+[ "$detect_adapter_for_pe_arg" = "T" ] && detect_adapter_for_pe_flag="true"
+
+flow_log=""
+
+fail() {
+    printf 'ngs-qc-flow: %s\n' "$*" >&2
+    if [ -n "$flow_log" ]; then
+        printf 'ngs-qc-flow: %s\n' "$*" >> "$flow_log"
+    fi
+    exit 2
+}
+
+log() {
+    ts=$(date '+%Y-%m-%dT%H:%M:%S%z')
+    printf '%s %s\n' "$ts" "$*" >&2
+    printf '%s %s\n' "$ts" "$*" >> "$flow_log"
+}
+
+sq() {
+    printf "'"
+    printf '%s' "$1" | sed "s/'/'\\\\''/g"
+    printf "'"
+}
+
+json_string() {
+    printf '%s' "$1" | awk '
+        BEGIN {
+            ORS = ""
+            bs = sprintf("%c", 92)
+            dq = sprintf("%c", 34)
+            tabc = sprintf("%c", 9)
+            cr = sprintf("%c", 13)
+            printf dq
+        }
+        {
+            for (i = 1; i <= length($0); i++) {
+                c = substr($0, i, 1)
+                if (c == bs) {
+                    printf "%s%s", bs, bs
+                } else if (c == dq) {
+                    printf "%s%s", bs, dq
+                } else if (c == tabc) {
+                    printf "%st", bs
+                } else if (c == cr) {
+                    printf "%sr", bs
+                } else {
+                    printf "%s", c
+                }
+            }
+        }
+        END {
+            printf dq
+        }
+    '
+}
+
+resolve_path() {
+    path_value="$1"
+    base_dir="$2"
+    case "$path_value" in
+        /*) printf '%s\n' "$path_value" ;;
+        *) printf '%s\n' "$base_dir/$path_value" ;;
+    esac
+}
+
+valid_sample_id() {
+    case "$1" in
+        ''|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-]*)
+            return 1
+            ;;
+        *)
+            return 0
+            ;;
+    esac
+}
+
+run_cmd() {
+    step_name="$1"
+    cmd="$2"
+    step_log="$logs_steps_dir/$step_name.log"
+    log "START $step_name"
+    printf '%s\n' "$cmd" >> "$commands_file"
+    if sh -c "$cmd" </dev/null >> "$step_log" 2>&1; then
+        log "DONE  $step_name"
+    else
+        status=$?
+        log "FAIL  $step_name exit=$status log=$step_log"
+        exit "$status"
+    fi
+}
+
+case "$threads" in
+    ''|*[!0123456789]*)
+        fail "--threads must be a positive integer, got '$threads'."
+        ;;
+esac
+[ "$threads" -ge 1 ] || fail "--threads must be at least 1."
+
+if [ -n "$samples_arg" ]; then
+    if [ -n "$reads1_arg" ] || [ -n "$reads2_arg" ] || [ -n "$sample_arg" ]; then
+        fail "use either --samples or --reads1/--reads2/--sample, not both."
+    fi
+else
+    [ -n "$reads1_arg" ] || fail "provide --samples or --reads1."
+    [ -n "$sample_arg" ] || fail "--sample is required when --reads1 is used."
+fi
+
+[ -n "$outdir" ] || fail "--outdir is required."
+if [ -e "$outdir" ]; then
+    fail "--outdir already exists: $outdir"
+fi
+
+for core_cmd in awk sed date dirname mkdir chmod sh; do
+    command -v "$core_cmd" >/dev/null 2>&1 || fail "required shell/coreutils command not found: $core_cmd"
+done
+
+for dep_cmd in "$FASTQC_CMD" "$FASTP_CMD" "$MULTIQC_CMD" "$SEQKIT_CMD"; do
+    command -v "$dep_cmd" >/dev/null 2>&1 || fail "required TAFFISH dependency not found in PATH: $dep_cmd"
+done
+
+inputs_dir="$outdir/00_inputs"
+logs_dir="$outdir/01_logs"
+logs_steps_dir="$logs_dir/steps"
+intermediate_dir="$outdir/02_intermediate"
+results_dir="$outdir/03_results"
+reports_dir="$outdir/04_reports"
+raw_seqkit_dir="$results_dir/raw_seqkit"
+raw_fastqc_dir="$results_dir/raw_fastqc"
+clean_fastq_dir="$results_dir/clean_fastq"
+clean_seqkit_dir="$results_dir/clean_seqkit"
+clean_fastqc_dir="$results_dir/clean_fastqc"
+fastp_dir="$results_dir/fastp"
+
+mkdir -p \
+    "$inputs_dir" \
+    "$logs_steps_dir" \
+    "$intermediate_dir" \
+    "$raw_seqkit_dir" \
+    "$raw_fastqc_dir" \
+    "$clean_fastq_dir" \
+    "$clean_seqkit_dir" \
+    "$clean_fastqc_dir" \
+    "$fastp_dir" \
+    "$reports_dir"
+
+flow_log="$logs_dir/flow.log"
+commands_file="$reports_dir/commands.sh"
+versions_file="$reports_dir/versions.tsv"
+methods_file="$reports_dir/methods.txt"
+summary_file="$reports_dir/flow_summary.tsv"
+manifest_file="$outdir/run.manifest.json"
+normalized_samples="$inputs_dir/samples.normalized.tsv"
+input_files="$inputs_dir/input_files.tsv"
+clean_files="$intermediate_dir/clean_files.tsv"
+
+started_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+printf '%s\n' "ngs-qc-flow $FLOW_VERSION" > "$flow_log"
+
+{
+    printf '#!/bin/sh\n'
+    printf 'set -eu\n\n'
+    printf '# Generated by %s %s at %s\n' "$FLOW_NAME" "$FLOW_VERSION" "$started_at"
+    printf '# Re-run from a shell with the same input paths and TAFFISH dependency commands in PATH.\n\n'
+} > "$commands_file"
+chmod +x "$commands_file"
+
+{
+    printf 'tool\tversion\tsource\n'
+    printf 'ngs-qc-flow\t0.1.0-r1\ttaffish flow\n'
+    printf 'taf-fastqc\t0.12.1-r1\ttaffish dependency\n'
+    printf 'taf-fastp\t1.3.3-r3\ttaffish dependency\n'
+    printf 'taf-multiqc\t1.35-r2\ttaffish dependency\n'
+    printf 'taf-seqkit\t2.13.0-r1\ttaffish dependency\n'
+} > "$versions_file"
+
+log "initializing output directory: $outdir"
+
+if [ -n "$samples_arg" ]; then
+    [ -r "$samples_arg" ] || fail "--samples is not readable: $samples_arg"
+    samples_dir=$(dirname "$samples_arg")
+    samples_base=$(CDPATH= cd "$samples_dir" && pwd) || fail "cannot resolve samples.tsv directory: $samples_dir"
+
+    awk -F '\t' -v base="$samples_base" -v norm="$normalized_samples" -v inputs="$input_files" '
+        function die(msg) {
+            print "ngs-qc-flow: " msg > "/dev/stderr"
+            exit 2
+        }
+        function is_safe_id(s) {
+            return s ~ /^[A-Za-z0-9_.-]+$/
+        }
+        function resolve(p) {
+            if (p == "") return ""
+            if (p ~ /^\//) return p
+            return base "/" p
+        }
+        BEGIN {
+            print "sample_id\tread1\tread2" > norm
+            print "sample_id\trole\tpath" > inputs
+        }
+        {
+            for (i = 1; i <= NF; i++) sub(/\r$/, "", $i)
+        }
+        NR == 1 {
+            if ($1 != "sample_id" || $2 != "read1" || $3 != "read2") {
+                die("samples header must be: sample_id<TAB>read1<TAB>read2")
+            }
+            next
+        }
+        NF == 0 || ($1 == "" && $2 == "" && $3 == "") {
+            next
+        }
+        {
+            if (NF < 2 || NF > 3) {
+                die("line " NR " must contain sample_id, read1, and optional read2")
+            }
+            sid = $1
+            r1 = $2
+            r2 = $3
+            if (!is_safe_id(sid)) {
+                die("line " NR " has unsafe sample_id: " sid)
+            }
+            if (sid in seen) {
+                die("duplicate sample_id: " sid)
+            }
+            if (r1 == "") {
+                die("line " NR " has empty read1")
+            }
+            seen[sid] = 1
+            r1 = resolve(r1)
+            r2 = resolve(r2)
+            print sid "\t" r1 "\t" r2 >> norm
+            print sid "\tread1\t" r1 >> inputs
+            if (r2 != "") print sid "\tread2\t" r2 >> inputs
+            count++
+        }
+        END {
+            if (NR == 0) die("samples table is empty")
+            if (count < 1) die("samples table has no sample rows")
+            close(norm)
+            close(inputs)
+        }
+    ' "$samples_arg" || exit $?
+else
+    valid_sample_id "$sample_arg" || fail "--sample contains unsafe characters: $sample_arg"
+    cwd=$(pwd)
+    read1_path=$(resolve_path "$reads1_arg" "$cwd")
+    read2_path=""
+    if [ -n "$reads2_arg" ]; then
+        read2_path=$(resolve_path "$reads2_arg" "$cwd")
+    fi
+    {
+        printf 'sample_id\tread1\tread2\n'
+        printf '%s\t%s\t%s\n' "$sample_arg" "$read1_path" "$read2_path"
+    } > "$normalized_samples"
+    {
+        printf 'sample_id\trole\tpath\n'
+        printf '%s\tread1\t%s\n' "$sample_arg" "$read1_path"
+        if [ -n "$read2_path" ]; then
+            printf '%s\tread2\t%s\n' "$sample_arg" "$read2_path"
+        fi
+    } > "$input_files"
+fi
+
+tab=$(printf '\t')
+line_no=0
+while IFS="$tab" read -r sid role path_value || [ -n "$sid" ]; do
+    line_no=$((line_no + 1))
+    [ "$line_no" -eq 1 ] && continue
+    [ -r "$path_value" ] || fail "input file is not readable for $sid $role: $path_value"
+done < "$input_files"
+
+sample_count=$(awk 'NR > 1 { c++ } END { print c + 0 }' "$normalized_samples")
+log "validated $sample_count sample(s)"
+
+raw_files_args=""
+line_no=0
+while IFS="$tab" read -r sid role path_value || [ -n "$sid" ]; do
+    line_no=$((line_no + 1))
+    [ "$line_no" -eq 1 ] && continue
+    raw_files_args="$raw_files_args $(sq "$path_value")"
+done < "$input_files"
+
+raw_stats="$raw_seqkit_dir/raw_fastq_stats.tsv"
+cmd="$(sq "$SEQKIT_CMD") seqkit stats -T -j $(sq "$threads")$raw_files_args > $(sq "$raw_stats")"
+run_cmd "raw_seqkit_stats" "$cmd"
+
+line_no=0
+while IFS="$tab" read -r sid read1 read2 || [ -n "$sid" ]; do
+    line_no=$((line_no + 1))
+    [ "$line_no" -eq 1 ] && continue
+    sample_raw_fastqc_dir="$raw_fastqc_dir/$sid"
+    mkdir -p "$sample_raw_fastqc_dir"
+    cmd="$(sq "$FASTQC_CMD") fastqc --threads $(sq "$threads") --outdir $(sq "$sample_raw_fastqc_dir") --quiet"
+    if [ -n "$extra_fastqc_args" ]; then
+        cmd="$cmd $extra_fastqc_args"
+    fi
+    cmd="$cmd $(sq "$read1")"
+    if [ -n "$read2" ]; then
+        cmd="$cmd $(sq "$read2")"
+    fi
+    run_cmd "raw_fastqc.$sid" "$cmd"
+done < "$normalized_samples"
+
+{
+    printf 'sample_id\trole\tpath\n'
+} > "$clean_files"
+
+if [ "$clean_flag" = "true" ]; then
+    line_no=0
+    while IFS="$tab" read -r sid read1 read2 || [ -n "$sid" ]; do
+        line_no=$((line_no + 1))
+        [ "$line_no" -eq 1 ] && continue
+        fastp_html="$fastp_dir/$sid.fastp.html"
+        fastp_json="$fastp_dir/$sid.fastp.json"
+        fastp_opts=""
+        if [ -n "$qualified_quality_phred" ]; then
+            case "$qualified_quality_phred" in
+                *[!0123456789]*|'') fail "--qualified-quality-phred must be a non-negative integer." ;;
+            esac
+            fastp_opts="$fastp_opts --qualified_quality_phred $(sq "$qualified_quality_phred")"
+        fi
+        if [ -n "$length_required" ]; then
+            case "$length_required" in
+                *[!0123456789]*|'') fail "--length-required must be a non-negative integer." ;;
+            esac
+            fastp_opts="$fastp_opts --length_required $(sq "$length_required")"
+        fi
+
+        if [ -n "$read2" ]; then
+            clean_r1="$clean_fastq_dir/${sid}_R1.clean.fastq.gz"
+            clean_r2="$clean_fastq_dir/${sid}_R2.clean.fastq.gz"
+            cmd="$(sq "$FASTP_CMD") fastp -i $(sq "$read1") -I $(sq "$read2") -o $(sq "$clean_r1") -O $(sq "$clean_r2") -h $(sq "$fastp_html") -j $(sq "$fastp_json") -w $(sq "$threads")"
+            if [ "$detect_adapter_for_pe_flag" = "true" ]; then
+                cmd="$cmd --detect_adapter_for_pe"
+            fi
+            if [ -n "$fastp_opts" ]; then
+                cmd="$cmd $fastp_opts"
+            fi
+            if [ -n "$extra_fastp_args" ]; then
+                cmd="$cmd $extra_fastp_args"
+            fi
+            run_cmd "fastp.$sid" "$cmd"
+            printf '%s\tread1\t%s\n' "$sid" "$clean_r1" >> "$clean_files"
+            printf '%s\tread2\t%s\n' "$sid" "$clean_r2" >> "$clean_files"
+        else
+            clean_r1="$clean_fastq_dir/${sid}.clean.fastq.gz"
+            cmd="$(sq "$FASTP_CMD") fastp -i $(sq "$read1") -o $(sq "$clean_r1") -h $(sq "$fastp_html") -j $(sq "$fastp_json") -w $(sq "$threads")"
+            if [ -n "$fastp_opts" ]; then
+                cmd="$cmd $fastp_opts"
+            fi
+            if [ -n "$extra_fastp_args" ]; then
+                cmd="$cmd $extra_fastp_args"
+            fi
+            run_cmd "fastp.$sid" "$cmd"
+            printf '%s\tread1\t%s\n' "$sid" "$clean_r1" >> "$clean_files"
+        fi
+    done < "$normalized_samples"
+
+    clean_files_args=""
+    line_no=0
+    while IFS="$tab" read -r sid role path_value || [ -n "$sid" ]; do
+        line_no=$((line_no + 1))
+        [ "$line_no" -eq 1 ] && continue
+        [ -s "$path_value" ] || fail "clean FASTQ is missing or empty for $sid $role: $path_value"
+        clean_files_args="$clean_files_args $(sq "$path_value")"
+    done < "$clean_files"
+
+    clean_stats="$clean_seqkit_dir/clean_fastq_stats.tsv"
+    cmd="$(sq "$SEQKIT_CMD") seqkit stats -T -j $(sq "$threads")$clean_files_args > $(sq "$clean_stats")"
+    run_cmd "clean_seqkit_stats" "$cmd"
+
+    line_no=0
+    while IFS="$tab" read -r sid read1 read2 || [ -n "$sid" ]; do
+        line_no=$((line_no + 1))
+        [ "$line_no" -eq 1 ] && continue
+        sample_clean_fastqc_dir="$clean_fastqc_dir/$sid"
+        mkdir -p "$sample_clean_fastqc_dir"
+        if [ -n "$read2" ]; then
+            clean_r1="$clean_fastq_dir/${sid}_R1.clean.fastq.gz"
+            clean_r2="$clean_fastq_dir/${sid}_R2.clean.fastq.gz"
+            cmd="$(sq "$FASTQC_CMD") fastqc --threads $(sq "$threads") --outdir $(sq "$sample_clean_fastqc_dir") --quiet"
+            if [ -n "$extra_fastqc_args" ]; then
+                cmd="$cmd $extra_fastqc_args"
+            fi
+            cmd="$cmd $(sq "$clean_r1") $(sq "$clean_r2")"
+        else
+            clean_r1="$clean_fastq_dir/${sid}.clean.fastq.gz"
+            cmd="$(sq "$FASTQC_CMD") fastqc --threads $(sq "$threads") --outdir $(sq "$sample_clean_fastqc_dir") --quiet"
+            if [ -n "$extra_fastqc_args" ]; then
+                cmd="$cmd $extra_fastqc_args"
+            fi
+            cmd="$cmd $(sq "$clean_r1")"
+        fi
+        run_cmd "clean_fastqc.$sid" "$cmd"
+    done < "$normalized_samples"
+else
+    log "skipping fastp cleaning because --clean was not set"
+fi
+
+cmd="$(sq "$MULTIQC_CMD") multiqc $(sq "$results_dir") --outdir $(sq "$reports_dir") --data-format json --force"
+if [ -n "$extra_multiqc_args" ]; then
+    cmd="$cmd $extra_multiqc_args"
+fi
+run_cmd "multiqc" "$cmd"
+
+{
+    printf 'sample_id\tlayout\traw_read1\traw_read2\tclean_read1\tclean_read2\tfastp_json\n'
+    line_no=0
+    while IFS="$tab" read -r sid read1 read2 || [ -n "$sid" ]; do
+        line_no=$((line_no + 1))
+        [ "$line_no" -eq 1 ] && continue
+        layout="single-end"
+        clean_r1=""
+        clean_r2=""
+        fastp_json=""
+        if [ -n "$read2" ]; then
+            layout="paired-end"
+        fi
+        if [ "$clean_flag" = "true" ]; then
+            fastp_json="$fastp_dir/$sid.fastp.json"
+            if [ -n "$read2" ]; then
+                clean_r1="$clean_fastq_dir/${sid}_R1.clean.fastq.gz"
+                clean_r2="$clean_fastq_dir/${sid}_R2.clean.fastq.gz"
+            else
+                clean_r1="$clean_fastq_dir/${sid}.clean.fastq.gz"
+            fi
+        fi
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$sid" "$layout" "$read1" "$read2" "$clean_r1" "$clean_r2" "$fastp_json"
+    done < "$normalized_samples"
+} > "$summary_file"
+
+cat > "$methods_file" <<EOF
+ngs-qc-flow $FLOW_VERSION performs a fixed FASTQ quality-control path for single-end and paired-end short-read data.
+
+Inputs were validated and normalized into 00_inputs/samples.normalized.tsv. Raw FASTQ statistics were computed with taf-seqkit 2.13.0-r1 using seqkit stats. Raw per-file quality-control reports were generated with taf-fastqc 0.12.1-r1.
+
+When --clean is enabled, reads are processed with taf-fastp 1.3.3-r3. The flow writes cleaned FASTQ files, fastp HTML/JSON reports, clean seqkit statistics, and clean FastQC reports. When --clean is not enabled, the flow leaves clean outputs empty and reports raw QC only.
+
+MultiQC 1.35-r2 summarizes outputs under 03_results into 04_reports/multiqc_report.html and 04_reports/multiqc_data/.
+
+This r1 release does not download SRA data, screen contamination, use a reference genome, merge lanes, apply UMI-specific logic, process long reads, manage complex adapter libraries, or infer sequencing platforms.
+EOF
+
+samples_json="$intermediate_dir/samples.json"
+awk -F '\t' -v clean="$clean_flag" -v cdir="$clean_fastq_dir" -v fdir="$fastp_dir" '
+    function esc(s) {
+        bs = sprintf("%c", 92)
+        dq = sprintf("%c", 34)
+        tabc = sprintf("%c", 9)
+        cr = sprintf("%c", 13)
+        out = ""
+        for (i = 1; i <= length(s); i++) {
+            c = substr(s, i, 1)
+            if (c == bs) {
+                out = out bs bs
+            } else if (c == dq) {
+                out = out bs dq
+            } else if (c == tabc) {
+                out = out bs "t"
+            } else if (c == cr) {
+                out = out bs "r"
+            } else {
+                out = out c
+            }
+        }
+        return out
+    }
+    NR == 1 { next }
+    {
+        sid = $1
+        read1 = $2
+        read2 = $3
+        layout = read2 == "" ? "single-end" : "paired-end"
+        clean1 = ""
+        clean2 = ""
+        fastp_json = ""
+        if (clean == "true") {
+            fastp_json = fdir "/" sid ".fastp.json"
+            if (read2 == "") {
+                clean1 = cdir "/" sid ".clean.fastq.gz"
+            } else {
+                clean1 = cdir "/" sid "_R1.clean.fastq.gz"
+                clean2 = cdir "/" sid "_R2.clean.fastq.gz"
+            }
+        }
+        if (count > 0) printf(",\n")
+        printf("    {\"sample_id\":\"%s\",\"layout\":\"%s\",\"read1\":\"%s\",\"read2\":\"%s\",\"clean_read1\":\"%s\",\"clean_read2\":\"%s\",\"fastp_json\":\"%s\"}", esc(sid), layout, esc(read1), esc(read2), esc(clean1), esc(clean2), esc(fastp_json))
+        count++
+    }
+    END { printf("\n") }
+' "$normalized_samples" > "$samples_json"
+
+finished_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+{
+    printf '{\n'
+    printf '  "flow": {"name": "ngs-qc-flow", "version": "0.1.0-r1"},\n'
+    printf '  "started_at": %s,\n' "$(json_string "$started_at")"
+    printf '  "finished_at": %s,\n' "$(json_string "$finished_at")"
+    printf '  "parameters": {\n'
+    printf '    "outdir": %s,\n' "$(json_string "$outdir")"
+    printf '    "threads": %s,\n' "$(json_string "$threads")"
+    printf '    "clean": %s,\n' "$(json_string "$clean_flag")"
+    printf '    "keep_intermediate": %s,\n' "$(json_string "$keep_intermediate_flag")"
+    printf '    "qualified_quality_phred": %s,\n' "$(json_string "$qualified_quality_phred")"
+    printf '    "length_required": %s,\n' "$(json_string "$length_required")"
+    printf '    "detect_adapter_for_pe": %s,\n' "$(json_string "$detect_adapter_for_pe_flag")"
+    printf '    "extra_fastqc_args": %s,\n' "$(json_string "$extra_fastqc_args")"
+    printf '    "extra_fastp_args": %s,\n' "$(json_string "$extra_fastp_args")"
+    printf '    "extra_multiqc_args": %s\n' "$(json_string "$extra_multiqc_args")"
+    printf '  },\n'
+    printf '  "dependencies": [\n'
+    printf '    {"name": "taf-fastqc", "version": "0.12.1-r1"},\n'
+    printf '    {"name": "taf-fastp", "version": "1.3.3-r3"},\n'
+    printf '    {"name": "taf-multiqc", "version": "1.35-r2"},\n'
+    printf '    {"name": "taf-seqkit", "version": "2.13.0-r1"}\n'
+    printf '  ],\n'
+    printf '  "samples": [\n'
+    cat "$samples_json"
+    printf '  ],\n'
+    printf '  "outputs": {\n'
+    printf '    "normalized_samples": %s,\n' "$(json_string "$normalized_samples")"
+    printf '    "input_files": %s,\n' "$(json_string "$input_files")"
+    printf '    "raw_fastq_stats": %s,\n' "$(json_string "$raw_stats")"
+    printf '    "multiqc_report": %s,\n' "$(json_string "$reports_dir/multiqc_report.html")"
+    printf '    "multiqc_data": %s,\n' "$(json_string "$reports_dir/multiqc_data")"
+    printf '    "flow_summary": %s,\n' "$(json_string "$summary_file")"
+    printf '    "commands": %s,\n' "$(json_string "$commands_file")"
+    printf '    "versions": %s,\n' "$(json_string "$versions_file")"
+    printf '    "methods": %s\n' "$(json_string "$methods_file")"
+    printf '  }\n'
+    printf '}\n'
+} > "$manifest_file"
+
+if [ "$keep_intermediate_flag" != "true" ]; then
+    rm -f "$samples_json"
+fi
+
+log "completed ngs-qc-flow $FLOW_VERSION"
+printf 'ngs-qc-flow complete: %s\n' "$outdir"
