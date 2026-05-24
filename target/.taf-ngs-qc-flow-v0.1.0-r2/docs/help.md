@@ -1,8 +1,8 @@
-ngs-qc-flow 0.1.0-r1
+ngs-qc-flow 0.1.0-r2
 
 Purpose:
   Standard FASTQ quality-control flow for short-read NGS data before downstream
-  analysis. r1 validates inputs, computes raw FASTQ statistics, runs raw FastQC,
+  analysis. r2 validates inputs, computes raw FASTQ statistics, runs raw FastQC,
   optionally cleans reads with fastp, runs clean-read QC, and creates a MultiQC
   report with provenance.
 
@@ -33,7 +33,7 @@ Required input:
       dot, underscore, and dash.
 
   --outdir PATH, -o PATH
-      Output directory. r1 refuses to run if PATH already exists.
+      Output directory. r2 refuses to run if PATH already exists.
 
 Common options:
   --threads N, -t N
@@ -102,10 +102,10 @@ Dependencies:
   taf-fastqc 0.12.1-r1
   taf-fastp 1.3.3-r3
   taf-multiqc 1.35-r2
-  taf-seqkit 2.13.0-r1
+  taf-seqkit 2.13.0-r2
 
 Boundaries:
-  r1 does not download SRA data, run FastQ Screen, use a reference genome,
+  r2 does not download SRA data, run FastQ Screen, use a reference genome,
   merge lanes, process UMI-specific data, support long-read QC, manage complex
   adapter libraries, or infer sequencing platforms.
 

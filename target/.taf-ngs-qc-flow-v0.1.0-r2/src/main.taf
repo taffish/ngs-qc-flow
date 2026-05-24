@@ -22,16 +22,16 @@ if false; then
     [[taf: taf-fastqc-v0.12.1-r1 fastqc --version]]
     [[taf: taf-fastp-v1.3.3-r3 fastp --version]]
     [[taf: taf-multiqc-v1.35-r2 multiqc --version]]
-    [[taf: taf-seqkit-v2.13.0-r1 seqkit version]]
+    [[taf: taf-seqkit-v2.13.0-r2 seqkit version]]
 fi
 
 FLOW_NAME="ngs-qc-flow"
-FLOW_VERSION="0.1.0-r1"
+FLOW_VERSION="0.1.0-r2"
 
 FASTQC_CMD="taf-fastqc-v0.12.1-r1"
 FASTP_CMD="taf-fastp-v1.3.3-r3"
 MULTIQC_CMD="taf-multiqc-v1.35-r2"
-SEQKIT_CMD="taf-seqkit-v2.13.0-r1"
+SEQKIT_CMD="taf-seqkit-v2.13.0-r2"
 
 samples_arg="::samples::"
 reads1_arg="::reads1::"
@@ -221,11 +221,11 @@ chmod +x "$commands_file"
 
 {
     printf 'tool\tversion\tsource\n'
-    printf 'ngs-qc-flow\t0.1.0-r1\ttaffish flow\n'
+    printf 'ngs-qc-flow\t0.1.0-r2\ttaffish flow\n'
     printf 'taf-fastqc\t0.12.1-r1\ttaffish dependency\n'
     printf 'taf-fastp\t1.3.3-r3\ttaffish dependency\n'
     printf 'taf-multiqc\t1.35-r2\ttaffish dependency\n'
-    printf 'taf-seqkit\t2.13.0-r1\ttaffish dependency\n'
+    printf 'taf-seqkit\t2.13.0-r2\ttaffish dependency\n'
 } > "$versions_file"
 
 log "initializing output directory: $outdir"
@@ -487,13 +487,13 @@ run_cmd "multiqc" "$cmd"
 cat > "$methods_file" <<EOF
 ngs-qc-flow $FLOW_VERSION performs a fixed FASTQ quality-control path for single-end and paired-end short-read data.
 
-Inputs were validated and normalized into 00_inputs/samples.normalized.tsv. Raw FASTQ statistics were computed with taf-seqkit 2.13.0-r1 using seqkit stats. Raw per-file quality-control reports were generated with taf-fastqc 0.12.1-r1.
+Inputs were validated and normalized into 00_inputs/samples.normalized.tsv. Raw FASTQ statistics were computed with taf-seqkit 2.13.0-r2 using seqkit stats. Raw per-file quality-control reports were generated with taf-fastqc 0.12.1-r1.
 
 When --clean is enabled, reads are processed with taf-fastp 1.3.3-r3. The flow writes cleaned FASTQ files, fastp HTML/JSON reports, clean seqkit statistics, and clean FastQC reports. When --clean is not enabled, the flow leaves clean outputs empty and reports raw QC only.
 
 MultiQC 1.35-r2 summarizes outputs under 03_results into 04_reports/multiqc_report.html and 04_reports/multiqc_data/.
 
-This r1 release does not download SRA data, screen contamination, use a reference genome, merge lanes, apply UMI-specific logic, process long reads, manage complex adapter libraries, or infer sequencing platforms.
+This r2 release does not download SRA data, screen contamination, use a reference genome, merge lanes, apply UMI-specific logic, process long reads, manage complex adapter libraries, or infer sequencing platforms.
 EOF
 
 samples_json="$intermediate_dir/samples.json"
@@ -548,7 +548,7 @@ awk -F '\t' -v clean="$clean_flag" -v cdir="$clean_fastq_dir" -v fdir="$fastp_di
 finished_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 {
     printf '{\n'
-    printf '  "flow": {"name": "ngs-qc-flow", "version": "0.1.0-r1"},\n'
+    printf '  "flow": {"name": "ngs-qc-flow", "version": "0.1.0-r2"},\n'
     printf '  "started_at": %s,\n' "$(json_string "$started_at")"
     printf '  "finished_at": %s,\n' "$(json_string "$finished_at")"
     printf '  "parameters": {\n'
@@ -567,7 +567,7 @@ finished_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
     printf '    {"name": "taf-fastqc", "version": "0.12.1-r1"},\n'
     printf '    {"name": "taf-fastp", "version": "1.3.3-r3"},\n'
     printf '    {"name": "taf-multiqc", "version": "1.35-r2"},\n'
-    printf '    {"name": "taf-seqkit", "version": "2.13.0-r1"}\n'
+    printf '    {"name": "taf-seqkit", "version": "2.13.0-r2"}\n'
     printf '  ],\n'
     printf '  "samples": [\n'
     cat "$samples_json"

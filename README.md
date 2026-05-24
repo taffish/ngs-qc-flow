@@ -11,12 +11,12 @@ Package identity:
 - name: `ngs-qc-flow`
 - command: `taf-ngs-qc-flow`
 - kind: `flow`
-- version: `0.1.0-r1`
+- version: `0.1.0-r2`
 - license: Apache-2.0
 
 ## Scope
 
-r1 is intentionally small and stable. It supports:
+r2 is intentionally small and stable. It supports:
 
 - single-end FASTQ
 - paired-end FASTQ
@@ -31,7 +31,7 @@ r1 is intentionally small and stable. It supports:
 - provenance files: `commands.sh`, `versions.tsv`, `methods.txt`,
   `flow_summary.tsv`, and `run.manifest.json`
 
-r1 does not perform SRA download, FastQ Screen contamination screening,
+r2 does not perform SRA download, FastQ Screen contamination screening,
 reference-genome QC, lane merging, UMI-specific processing, long-read QC,
 complex adapter-library management, or automatic platform detection.
 
@@ -44,7 +44,7 @@ The flow depends only on version-pinned TAFFISH tool apps for biological work:
 | `taf-fastqc` | `0.12.1-r1` | raw and clean FastQC reports |
 | `taf-fastp` | `1.3.3-r3` | optional read cleaning |
 | `taf-multiqc` | `1.35-r2` | final report aggregation |
-| `taf-seqkit` | `2.13.0-r1` | FASTQ statistics |
+| `taf-seqkit` | `2.13.0-r2` | FASTQ statistics |
 
 The script also uses ordinary shell utilities (`sh`, `awk`, `sed`, `date`,
 `dirname`, `mkdir`, and `chmod`) for validation, tabular bookkeeping, and
@@ -118,7 +118,7 @@ Required input/output:
 - `--reads1 PATH`: single-sample read 1 FASTQ.
 - `--reads2 PATH`: optional single-sample read 2 FASTQ.
 - `--sample NAME`: sample name for `--reads1` mode.
-- `--outdir PATH`: output directory; r1 refuses to run if it already exists.
+- `--outdir PATH`: output directory; r2 refuses to run if it already exists.
 
 Common controls:
 
@@ -189,7 +189,7 @@ Key files:
 ## Data Flow
 
 1. Validate command-line inputs and normalize the sample table.
-2. Run `taf-seqkit-v2.13.0-r1 seqkit stats` on raw FASTQ files.
+2. Run `taf-seqkit-v2.13.0-r2 seqkit stats` on raw FASTQ files.
 3. Run `taf-fastqc-v0.12.1-r1 fastqc` on raw FASTQ files.
 4. If `--clean` is set, run `taf-fastp-v1.3.3-r3 fastp`.
 5. If `--clean` is set, run clean-read SeqKit stats and FastQC.
@@ -199,14 +199,14 @@ Key files:
 ## Resource Notes
 
 For small projects, `--threads 2` to `--threads 4` is usually enough. FastQC and
-fastp can benefit from more threads for many samples, but this r1 flow runs
+fastp can benefit from more threads for many samples, but this r2 flow runs
 samples serially to keep logging and outputs simple. Disk usage is roughly the
 size of the input FASTQ plus FastQC/MultiQC reports; with `--clean`, budget for
 an additional cleaned FASTQ set.
 
 The flow has no GPU requirement and does not download reference data or online
 resources during the main path. Platform support follows the four dependency
-apps listed above; r1 itself is a shell-native flow.
+apps listed above; r2 itself is a shell-native flow.
 
 ## Troubleshooting
 
@@ -217,7 +217,7 @@ file under `01_logs/steps/`. Step names match the data-flow stages, such as
 
 If a dependency wrapper such as `taf-fastqc-v0.12.1-r1` is missing, install or
 expose the dependency app before running the flow. If `<outdir>` already exists,
-choose a new output directory; r1 does not implement `--resume` or `--force`.
+choose a new output directory; r2 does not implement `--resume` or `--force`.
 
 ## Smoke Test
 
