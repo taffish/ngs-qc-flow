@@ -1,8 +1,8 @@
 [package]
 name = "ngs-qc-flow"
 kind = "flow"
-version = "0.1.0"
-release = 2
+version = "0.2.0"
+release = 1
 license = "Apache-2.0"
 main = "src/main.taf"
 
@@ -20,18 +20,18 @@ command_mode = false
 domain = "bio"
 categories = ["fastq", "quality-control", "workflow", "ngs", "preprocessing"]
 keywords = ["ngs-qc-flow", "fastq", "qc", "fastqc", "fastp", "multiqc", "seqkit", "quality-control", "preprocessing"]
-description = "Foundation TAFFISH flow for single-end and paired-end FASTQ QC, optional fastp cleaning, and MultiQC reporting."
+description = "Foundation TAFFISH flow for single-end and paired-end FASTQ QC, optional fastp cleaning, MultiQC aggregation, and standalone QC reporting."
 
 [upstream]
 name = "ngs-qc-flow"
 type = "taffish-flow"
 homepage = "https://github.com/taffish/ngs-qc-flow"
-version = "0.1.0"
+version = "0.2.0"
 license = "Apache-2.0"
-description = "TAFFISH-maintained NGS FASTQ quality-control flow composed from version-pinned TAFFISH tool apps."
+description = "TAFFISH-maintained NGS FASTQ quality-control flow composed from version-pinned TAFFISH tool apps with step-scoped passthrough and standalone report output."
 
 [dependencies]
+taf-seqkit = "2.13.0-r2"
 taf-fastqc = "0.12.1-r1"
 taf-fastp = "1.3.3-r3"
 taf-multiqc = "1.35-r2"
-taf-seqkit = "2.13.0-r2"
